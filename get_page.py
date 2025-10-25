@@ -2,6 +2,8 @@ import re
 import time
 import requests
 import logging
+import threading
+import psutil
 from bs4 import BeautifulSoup
 from concurrent.futures import ThreadPoolExecutor
 from database_manipulator import insert_batch_posts, get_connection, get_missing_tids, insert_batch_threads, insert_batch_hotreply_numbers, get_max_pid
@@ -64,6 +66,44 @@ BASE_TID = config.crawler.get('base_tid', 2356196)
 thread_count = config.crawler.get('thread_count', 2356196)
 logger.info(f"爬虫配置 - BASE_TID: {BASE_TID}, thread_count: {thread_count}")
 
+# -------------------- 并发控制与CPU监控 --------------------
+# 全局并发控制信号量 - 严格限制真实并发请求数量
+MAX_CONCURRENT_REQUESTS = config.crawler.get('max_concurrent_requests', 32)
+request_semaphore = threading.Semaphore(MAX_CONCURRENT_REQUESTS)
+
+# CPU自适应参数
+TARGET_CPU_PERCENT = config.crawler.get('target_cpu_percent', 75)  # 目标CPU占用率
+CPU_CHECK_INTERVAL = 0.5  # CPU检查间隔（秒）
+last_cpu_check = {'time': 0, 'value': 0}  # 缓存CPU值避免频繁检查
+
+def get_current_cpu():
+    """获取当前CPU占用率（带缓存）"""
+    current_time = time.time()
+    if current_time - last_cpu_check['time'] > CPU_CHECK_INTERVAL:
+        last_cpu_check['value'] = psutil.cpu_percent(interval=0.1)
+        last_cpu_check['time'] = current_time
+    return last_cpu_check['value']
+
+def adaptive_sleep():
+    """根据CPU占用率自适应休眠，保持CPU在目标范围内"""
+    cpu = get_current_cpu()
+    
+    if cpu > TARGET_CPU_PERCENT + 15:  # CPU > 90% (假设目标75%)
+        sleep_time = 0.3  # 过载，多休息
+    elif cpu > TARGET_CPU_PERCENT + 5:  # CPU > 80%
+        sleep_time = 0.1  # 接近上限，少量休息
+    elif cpu > TARGET_CPU_PERCENT:  # CPU > 75%
+        sleep_time = 0.02  # 达到目标，微调
+    elif cpu > TARGET_CPU_PERCENT - 10:  # CPU > 65%
+        sleep_time = 0.005  # 略低于目标，几乎不休息
+    else:  # CPU < 65%
+        sleep_time = 0  # CPU充足，无需休息
+    
+    if sleep_time > 0:
+        time.sleep(sleep_time)
+
+logger.info(f"并发控制 - 最大并发请求数: {MAX_CONCURRENT_REQUESTS}, 目标CPU: {TARGET_CPU_PERCENT}%")
+
 # -------------------- 工具函数 --------------------
 def make_url(tid, page):
     address = "https://bbs.uestc.edu.cn/forum.php?mod=viewthread"
@@ -74,14 +114,24 @@ def fetch_url_with_retry(url, headers, cookies, max_retry=5, sleep_sec=60):
     retry = 0
     while retry < max_retry:
         try:
-            logger.debug(f"正在请求URL: {url} (尝试 {retry + 1}/{max_retry})")
-            resp = requests.get(url, headers=headers, cookies=cookies)
-            if resp.status_code == 200:
-                logger.debug(f"成功获取URL: {url}")
-                return resp.text
-            else:
-                logger.warning(f"请求失败，状态码：{resp.status_code}，URL: {url}")
-                raise Exception(f"请求失败，状态码：{resp.status_code}")
+            # 使用信号量控制并发
+            with request_semaphore:
+                logger.debug(f"正在请求URL: {url} (尝试 {retry + 1}/{max_retry})")
+                
+                # 自适应延迟 - 请求前检查CPU
+                adaptive_sleep()
+                
+                resp = requests.get(url, headers=headers, cookies=cookies)
+                if resp.status_code == 200:
+                    logger.debug(f"成功获取URL: {url}")
+                    
+                    # 请求后再次自适应延迟
+                    adaptive_sleep()
+                    
+                    return resp.text
+                else:
+                    logger.warning(f"请求失败，状态码：{resp.status_code}，URL: {url}")
+                    raise Exception(f"请求失败，状态码：{resp.status_code}")
         except Exception as e:
             retry += 1
             logger.error(f"抓取 {url} 失败: {e}，第{retry}次重试，休眠{sleep_sec}秒")
@@ -163,6 +213,9 @@ def parse_posts_from_soup(soup, tid, fid, page=1, posts_per_page=20):
     hotreply_data = []
     # 根据页码计算起始position
     position = (page - 1) * posts_per_page
+    
+    # HTML解析前自适应延迟（因为BeautifulSoup比较耗CPU）
+    adaptive_sleep()
     
     for post_div in post_divs:
         position += 1
@@ -269,15 +322,18 @@ def parse_posts_from_soup(soup, tid, fid, page=1, posts_per_page=20):
             hotreply_data.append(hotreply_tuple)
             logger.debug(f"PID={pid} 有 {support} 个点赞")
     
+    # 解析完成后自适应延迟
+    adaptive_sleep()
+    
     logger.debug(f"TID={tid} 解析完成，共 {len(posts)} 个帖子，{len(hotreply_data)} 条点赞数据")
     return posts, hotreply_data
 
 # -------------------- 主流程函数 --------------------
-def get_post(tid, max_workers=8):
+def get_post(tid, max_workers_per_thread=8):
     """
     获取指定tid的帖子，包括主题信息和所有回复
     :param tid: 主题ID
-    :param max_workers: 并发线程数
+    :param max_workers_per_thread: 并发线程数
     """
     import time as time_module
     from datetime import datetime
@@ -436,8 +492,9 @@ def get_post(tid, max_workers=8):
 
     all_posts = []
     all_hotreply = []
-    logger.info(f"开始并发抓取 TID={tid} 的所有 {max_page} 页内容，使用 {max_workers} 个线程")
-    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+
+    logger.info(f"开始并发抓取 TID={tid} 的所有 {max_page} 页内容，使用 {max_workers_per_thread} 个线程")
+    with ThreadPoolExecutor(max_workers=max_workers_per_thread) as executor:
         results = executor.map(fetch_page, range(1, max_page + 1))
         for page_posts, page_hotreply in results:
             all_posts.extend(page_posts)
@@ -465,9 +522,10 @@ def get_all_posts():
     tid_list = [BASE_TID - i for i in range(thread_count)]
     logger.info(f"将抓取 {len(tid_list)} 个帖子，范围: {min(tid_list)} - {max(tid_list)}")
     max_workers = config.crawler.get('max_workers', 16)
+    max_workers_per_thread = config.crawler.get('max_workers_per_thread', 4)
     logger.info(f"使用 {max_workers} 个并发线程")
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
-        futures = [executor.submit(get_post, tid, max_workers) for tid in tid_list]
+        futures = [executor.submit(get_post, tid, max_workers_per_thread) for tid in tid_list]
         for future in futures:
             future.result()
     logger.info(f"========== 批量抓取完成 ==========")
@@ -480,8 +538,9 @@ def reget_miss_post(current_tid):
         return
     logger.info(f"发现 {len(tids)} 个缺失的帖子需要补抓")
     max_workers = config.crawler.get('max_workers', 16)
+    max_workers_per_thread = config.crawler.get('max_workers_per_thread', 4)
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
-        futures = [executor.submit(get_post, tid, max_workers) for tid in tids]
+        futures = [executor.submit(get_post, tid, max_workers_per_thread) for tid in tids]
         for future in futures:
             try:
                 future.result()
@@ -514,7 +573,7 @@ def get_post_by_goto_pid(pid):
                 logger.info(f"PID={pid} 属于 TID={tid}，开始抓取该主题")
                 
                 # 抓取整个主题
-                get_post(tid, max_workers=8)
+                get_post(tid, max_workers_per_thread=8)
                 return tid
             else:
                 logger.warning(f"PID={pid} 无法从重定向URL中提取tid: {final_url}")

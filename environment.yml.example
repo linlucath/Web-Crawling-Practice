@@ -3,18 +3,15 @@ database:
   type: mysql
   host: localhost
   port: 3306
-  user: root  # 请修改为你的 MySQL 用户名
-  password: your_password  # 请修改为你的 MySQL 密码
-  database: web_crawling  # 请修改为你的数据库名称
-
-# 网站 Cookie 配置（可选）
-# 留空即可，程序会自动从Chrome/Edge浏览器中读取
-# 请确保已在浏览器中登录 bbs.uestc.edu.cn
-cookies: {}
+  user: root # 请修改为你的 MySQL 用户名
+  password: "TODO" # 请修改为你的 MySQL 密码
+  database: discuz_bbs # 请修改为你的数据库名称
 
 # 爬虫配置
 crawler:
-  base_tid: 2356196
-  post_count: 2356196
-  max_workers: 16  # 最大并发线程数
-  max_workers_per_thread: 8  # 每个帖子的最大并发页面数
+  base_tid: 2232000 # 用于扫荡式获取帖子
+  thread_count: 2232000 # 获取多少个主题帖
+  max_workers: 32 # 外层并发：同时爬取多少个主题帖
+  max_workers_per_thread: 8 # 内层并发：每个主题帖内部并发爬取多少页
+  max_concurrent_requests: 108 # 全局最大并发请求数（信号量控制）
+  target_cpu_percent: 75 # 目标CPU占用率（百分比，建议60-85之间）
