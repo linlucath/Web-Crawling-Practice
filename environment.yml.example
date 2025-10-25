@@ -1,0 +1,20 @@
+# 数据库配置
+database:
+  type: mysql
+  host: localhost
+  port: 3306
+  user: root  # 请修改为你的 MySQL 用户名
+  password: your_password  # 请修改为你的 MySQL 密码
+  database: web_crawling  # 请修改为你的数据库名称
+
+# 网站 Cookie 配置（可选）
+# 留空即可，程序会自动从Chrome/Edge浏览器中读取
+# 请确保已在浏览器中登录 bbs.uestc.edu.cn
+cookies: {}
+
+# 爬虫配置
+crawler:
+  base_tid: 2356196
+  post_count: 2356196
+  max_workers: 16  # 最大并发线程数
+  max_workers_per_thread: 8  # 每个帖子的最大并发页面数

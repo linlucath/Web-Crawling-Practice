@@ -1,0 +1,13 @@
+# 配置文件（包含敏感信息）
+environment.yml
+cookies.json
+
+# Python 缓存
+__pycache__/
+
+# 虚拟环境
+.venv/
+.idea/
+
+# 日志文件
+logs

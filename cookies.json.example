@@ -1,0 +1,15 @@
+[
+  {
+    "domain": "bbs.uestc.edu.cn",
+    "expirationDate": 1761625011.873855,
+    "hostOnly": true,
+    "httpOnly": true,
+    "name": "newbbs_auth",
+    "path": "/",
+    "sameSite": null,
+    "secure": true,
+    "session": false,
+    "storeId": null,
+    "value": "TODO"
+  }
+]
